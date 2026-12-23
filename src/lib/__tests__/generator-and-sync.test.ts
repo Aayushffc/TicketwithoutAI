@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { buildDeterministicProposals } from "@/lib/generator/engine";
 import { renderTicketFromTemplate } from "@/lib/templates/renderer";
-import { buildIdempotencyKey, sortProposalsParentFirst } from "@/lib/sync/engine";
+import {
+  buildIdempotencyKey,
+  resolveSupportedAzureWorkItemType,
+  sortProposalsParentFirst,
+} from "@/lib/sync/engine";
 import { buildCsvDocument } from "@/lib/export/csv";
 
 describe("Deterministic Ticket Templates & Generator", () => {
@@ -247,5 +251,14 @@ describe("Parent-First Topological Sync & Idempotency", () => {
       [["ITEM-1", 'Fix "webhook", retry & sync']]
     );
     expect(csv).toBe('Key,Title\r\nITEM-1,"Fix ""webhook"", retry & sync"');
+  });
+
+  it("maps QA Task to Task when target Azure project uses standard Agile work item types", () => {
+    const agileTypes = ["Bug", "Epic", "Feature", "Task", "User Story"];
+    expect(resolveSupportedAzureWorkItemType("QA Task", agileTypes)).toBe("Task");
+    expect(resolveSupportedAzureWorkItemType("User Story", agileTypes)).toBe("User Story");
+    expect(resolveSupportedAzureWorkItemType("User Story", ["Epic", "Feature", "Product Backlog Item", "Task"])).toBe(
+      "Product Backlog Item"
+    );
   });
 });

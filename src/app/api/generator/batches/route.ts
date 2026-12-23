@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
@@ -93,28 +94,29 @@ export async function POST(req: Request) {
   const authResult = await requireApiAuth();
   if (authResult.errorResponse) return authResult.errorResponse;
 
-  const body = await req.json();
-  const parsed = generateBatchSchema.safeParse(body);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: "Invalid generation request", details: parsed.error.flatten() },
-      { status: 400 }
-    );
-  }
+  try {
+    const body = await req.json();
+    const parsed = generateBatchSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: "Invalid generation request", details: parsed.error.flatten() },
+        { status: 400 }
+      );
+    }
 
-  const d = parsed.data;
-  const requirement = await prisma.requirement.findUnique({
-    where: { id: d.requirementId },
-    include: {
-      azureProject: {
-        include: { configuration: true },
+    const d = parsed.data;
+    const requirement = await prisma.requirement.findUnique({
+      where: { id: d.requirementId },
+      include: {
+        azureProject: {
+          include: { configuration: true },
+        },
       },
-    },
-  });
+    });
 
-  if (!requirement) {
-    return NextResponse.json({ error: "Requirement not found." }, { status: 404 });
-  }
+    if (!requirement) {
+      return NextResponse.json({ error: "Requirement not found." }, { status: 404 });
+    }
 
   const [templates, dbRules, existingWorkItems] = await Promise.all([
     prisma.ticketTemplate.findMany({
@@ -243,97 +245,115 @@ export async function POST(req: Request) {
     });
   }
 
-  const lastBatch = await prisma.generationBatch.findFirst({
-    orderBy: { createdAt: "desc" },
-    select: { batchCode: true },
-  });
-  const lastNum = lastBatch?.batchCode?.match(/\d+$/)
-    ? Number(lastBatch.batchCode.match(/\d+$/)![0])
-    : 0;
-  const batchCode = `GEN-${String(lastNum + 1).padStart(4, "0")}`;
-
-  const savedBatch = await prisma.$transaction(async (tx) => {
-    const batch = await tx.generationBatch.create({
-      data: {
-        batchCode,
-        requirementId: requirement.id,
-        azureProjectId: requirement.azureProjectId,
-        strategy: d.strategy,
-        status: "READY_FOR_REVIEW",
-        templateVersionsSnapshotJson:
-          plan.templateVersionsSnapshot as unknown as Prisma.InputJsonValue,
-        ruleVersionsSnapshotJson:
-          plan.ruleVersionsSnapshot as unknown as Prisma.InputJsonValue,
-        averageQualityScore: plan.averageQualityScore,
-        createdById: authResult.actor.id,
-      },
+    const lastBatch = await prisma.generationBatch.findFirst({
+      orderBy: { createdAt: "desc" },
+      select: { batchCode: true },
     });
+    const lastNum = lastBatch?.batchCode?.match(/\d+$/)
+      ? Number(lastBatch.batchCode.match(/\d+$/)![0])
+      : 0;
+    const batchCode = `GEN-${String(lastNum + 1).padStart(4, "0")}`;
 
+    // Pre-generate deterministic UUIDs so we insert in 4 bulk operations (avoids Prisma P2028 timeout)
+    const batchId = crypto.randomUUID();
     const idByTempKey = new Map<string, string>();
-    for (const item of plan.items) {
-      const createdItem = await tx.proposedWorkItem.create({
-        data: {
-          batchId: batch.id,
-          tempKey: item.tempKey,
-          workItemType: item.workItemType,
-          title: item.title,
-          description: item.description,
-          acceptanceCriteria: item.acceptanceCriteria,
-          priority: item.priority,
-          storyPoints: item.storyPoints,
-          effort: item.effort,
-          areaPath: item.areaPath,
-          iterationPath: item.iterationPath,
-          assignedTo: item.assignedTo,
-          tagsJson: item.tags,
-          templateId: item.templateId,
-          templateVersion: item.templateVersion,
-          qualityScore: item.qualityScore,
-          validationIssuesJson: item.validationIssues as Prisma.InputJsonValue,
-          duplicateWarningsJson: item.duplicateWarnings as Prisma.InputJsonValue,
-          approvalStatus: "PENDING",
-          orderIndex: item.orderIndex,
-        },
-      });
-      idByTempKey.set(item.tempKey, createdItem.id);
-    }
-
-    for (const rel of plan.relationships) {
-      const parentId = idByTempKey.get(rel.parentTempKey);
-      const childId = idByTempKey.get(rel.childTempKey);
-      if (parentId && childId) {
-        await tx.proposedWorkItemRelationship.create({
-          data: {
-            batchId: batch.id,
-            parentItemId: parentId,
-            childItemId: childId,
-          },
-        });
-      }
-    }
-
-    await tx.requirement.update({
-      where: { id: requirement.id },
-      data: { status: "GENERATED" },
+    const proposedRows = plan.items.map((item) => {
+      const id = crypto.randomUUID();
+      idByTempKey.set(item.tempKey, id);
+      return {
+        id,
+        batchId,
+        tempKey: item.tempKey,
+        workItemType: item.workItemType,
+        title: item.title,
+        description: item.description,
+        acceptanceCriteria: item.acceptanceCriteria,
+        priority: item.priority,
+        storyPoints: item.storyPoints,
+        effort: item.effort,
+        areaPath: item.areaPath,
+        iterationPath: item.iterationPath,
+        assignedTo: item.assignedTo,
+        tagsJson: item.tags as unknown as Prisma.InputJsonValue,
+        templateId: item.templateId,
+        templateVersion: item.templateVersion,
+        qualityScore: item.qualityScore,
+        validationIssuesJson: item.validationIssues as unknown as Prisma.InputJsonValue,
+        duplicateWarningsJson: item.duplicateWarnings as unknown as Prisma.InputJsonValue,
+        approvalStatus: "PENDING" as const,
+        orderIndex: item.orderIndex,
+      };
     });
 
-    return tx.generationBatch.findUnique({
-      where: { id: batch.id },
+    const relationshipRows = plan.relationships
+      .map((rel) => {
+        const parentItemId = idByTempKey.get(rel.parentTempKey);
+        const childItemId = idByTempKey.get(rel.childTempKey);
+        if (!parentItemId || !childItemId) return null;
+        return {
+          id: crypto.randomUUID(),
+          batchId,
+          parentItemId,
+          childItemId,
+        };
+      })
+      .filter((r): r is NonNullable<typeof r> => r !== null);
+
+    await prisma.$transaction([
+      prisma.generationBatch.create({
+        data: {
+          id: batchId,
+          batchCode,
+          requirementId: requirement.id,
+          azureProjectId: requirement.azureProjectId,
+          strategy: d.strategy,
+          status: "READY_FOR_REVIEW",
+          templateVersionsSnapshotJson:
+            plan.templateVersionsSnapshot as unknown as Prisma.InputJsonValue,
+          ruleVersionsSnapshotJson:
+            plan.ruleVersionsSnapshot as unknown as Prisma.InputJsonValue,
+          averageQualityScore: plan.averageQualityScore,
+          createdById: authResult.actor.id,
+        },
+      }),
+      prisma.proposedWorkItem.createMany({ data: proposedRows }),
+      ...(relationshipRows.length > 0
+        ? [prisma.proposedWorkItemRelationship.createMany({ data: relationshipRows })]
+        : []),
+      prisma.requirement.update({
+        where: { id: requirement.id },
+        data: { status: "GENERATED" },
+      }),
+    ]);
+
+    const savedBatch = await prisma.generationBatch.findUnique({
+      where: { id: batchId },
       include: {
         proposedItems: { orderBy: { orderIndex: "asc" } },
         relationships: true,
       },
     });
-  });
 
-  await recordAuditLog({
-    actorId: authResult.actor.id,
-    actorEmail: authResult.actor.email,
-    action: "GENERATION_BATCH_CREATED",
-    entityType: "GenerationBatch",
-    entityId: savedBatch!.id,
-    summary: `Generated ${plan.items.length} proposed work items (${batchCode}) from ${requirement.code} using ${d.strategy}`,
-  });
+    await recordAuditLog({
+      actorId: authResult.actor.id,
+      actorEmail: authResult.actor.email,
+      action: "GENERATION_BATCH_CREATED",
+      entityType: "GenerationBatch",
+      entityId: batchId,
+      summary: `Generated ${plan.items.length} proposed work items (${batchCode}) from ${requirement.code} using ${d.strategy}`,
+    });
 
-  return NextResponse.json({ batch: savedBatch, missingInputs: [] }, { status: 201 });
+    return NextResponse.json({ batch: savedBatch, missingInputs: [] }, { status: 201 });
+  } catch (err) {
+    console.error("[GeneratorBatches POST] Error:", err);
+    return NextResponse.json(
+      {
+        error:
+          err instanceof Error
+            ? err.message
+            : "Failed to generate work items.",
+      },
+      { status: 500 }
+    );
+  }
 }

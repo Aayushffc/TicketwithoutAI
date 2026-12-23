@@ -70,8 +70,8 @@ export async function POST(req: Request) {
     relationships: batch.relationships,
   };
 
-  const approval = await prisma.$transaction(async (tx) => {
-    const rec = await tx.approval.create({
+  const [approval] = await prisma.$transaction([
+    prisma.approval.create({
       data: {
         batchId: batch.id,
         decision: d.decision,
@@ -81,20 +81,16 @@ export async function POST(req: Request) {
           JSON.stringify(snapshotPayload)
         ) as Prisma.InputJsonValue,
       },
-    });
-
-    await tx.proposedWorkItem.updateMany({
+    }),
+    prisma.proposedWorkItem.updateMany({
       where: { batchId: batch.id },
       data: { approvalStatus: d.decision === "APPROVED" ? "APPROVED" : "REJECTED" },
-    });
-
-    await tx.generationBatch.update({
+    }),
+    prisma.generationBatch.update({
       where: { id: batch.id },
       data: { status: d.decision === "APPROVED" ? "APPROVED" : "REJECTED" },
-    });
-
-    return rec;
-  });
+    }),
+  ]);
 
   await recordAuditLog({
     actorId: authResult.actor.id,

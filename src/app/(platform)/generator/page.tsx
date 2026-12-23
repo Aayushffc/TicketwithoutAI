@@ -124,6 +124,15 @@ export default function TicketGeneratorPage() {
     };
   }
 
+  async function parseSafeJson(res: Response) {
+    const text = await res.text();
+    try {
+      return text ? JSON.parse(text) : {};
+    } catch {
+      return { error: text || `Server returned HTTP ${res.status}` };
+    }
+  }
+
   async function runPreview() {
     if (!selectedReqId) return;
     setSubmitting(true);
@@ -134,7 +143,7 @@ export default function TicketGeneratorPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(buildPayload(true)),
       });
-      const body = await res.json();
+      const body = await parseSafeJson(res);
       if (!res.ok) throw new Error(body.error || "Failed to generate preview");
       setPreviewItems(body.plan?.items ?? []);
       setAverageScore(body.plan?.averageQualityScore ?? null);
@@ -155,7 +164,7 @@ export default function TicketGeneratorPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(buildPayload(false)),
       });
-      const body = await res.json();
+      const body = await parseSafeJson(res);
       if (!res.ok) throw new Error(body.error || "Failed to create tickets");
       router.push("/approvals");
     } catch (err) {

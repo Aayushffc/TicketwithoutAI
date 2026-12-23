@@ -569,22 +569,52 @@ export class AzureDevOpsClient {
       });
     }
 
-    const created = await this.request<{
-      id: number;
-      rev?: number;
-      url?: string;
-      fields?: Record<string, unknown>;
-      relations?: Array<{ rel: string; url: string }>;
-    }>(
-      url,
-      {
-        method: "POST",
-        body: JSON.stringify(patch),
-      },
-      "application/json-patch+json"
-    );
+    try {
+      const created = await this.request<{
+        id: number;
+        rev?: number;
+        url?: string;
+        fields?: Record<string, unknown>;
+        relations?: Array<{ rel: string; url: string }>;
+      }>(
+        url,
+        {
+          method: "POST",
+          body: JSON.stringify(patch),
+        },
+        "application/json-patch+json"
+      );
 
-    return mapRawWorkItem(created);
+      return mapRawWorkItem(created);
+    } catch (err) {
+      // TF401289: User lacks "Create tag definition" permission in Azure DevOps.
+      // Retry without System.Tags so work item creation succeeds cleanly.
+      const msg = err instanceof Error ? err.message : "";
+      if (
+        (msg.includes("TF401289") || msg.toLowerCase().includes("create tags")) &&
+        patch.some((op) => op.path === "/fields/System.Tags")
+      ) {
+        const patchWithoutTags = patch.filter(
+          (op) => op.path !== "/fields/System.Tags"
+        );
+        const created = await this.request<{
+          id: number;
+          rev?: number;
+          url?: string;
+          fields?: Record<string, unknown>;
+          relations?: Array<{ rel: string; url: string }>;
+        }>(
+          url,
+          {
+            method: "POST",
+            body: JSON.stringify(patchWithoutTags),
+          },
+          "application/json-patch+json"
+        );
+        return mapRawWorkItem(created);
+      }
+      throw err;
+    }
   }
 
   async updateWorkItem(

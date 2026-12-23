@@ -73,6 +73,38 @@ export function buildIdempotencyKey(batchId: string, proposedWorkItemId: string)
   return `${batchId}:${proposedWorkItemId}`;
 }
 
+export function resolveSupportedAzureWorkItemType(
+  requestedType: string,
+  supportedTypes: string[]
+): string {
+  if (!supportedTypes || supportedTypes.length === 0) {
+    return requestedType;
+  }
+
+  const exact = supportedTypes.find(
+    (t) => t.toLowerCase() === requestedType.toLowerCase()
+  );
+  if (exact) return exact;
+
+  const fallbackMap: Record<string, string[]> = {
+    "QA Task": ["Task", "Test Case"],
+    "User Story": ["Product Backlog Item", "Issue", "Task"],
+    "Product Backlog Item": ["User Story", "Issue", "Task"],
+    "Technical Debt": ["User Story", "Product Backlog Item", "Task"],
+    Enhancement: ["User Story", "Product Backlog Item", "Feature"],
+  };
+
+  const candidates = fallbackMap[requestedType] ?? ["Task", "User Story"];
+  for (const cand of candidates) {
+    const found = supportedTypes.find(
+      (t) => t.toLowerCase() === cand.toLowerCase()
+    );
+    if (found) return found;
+  }
+
+  return supportedTypes[0] ?? requestedType;
+}
+
 export async function executeBatchSynchronization(params: {
   batchId: string;
   triggeredById: string;
@@ -120,12 +152,23 @@ export async function executeBatchSynchronization(params: {
 
   let azureClient: AzureDevOpsClient | null = null;
   if (sourceMode === "LIVE_AZURE") {
-    if (!connection.encryptedSecret) {
+    const envOrg = process.env.AZURE_DEVOPS_ORG?.trim();
+    const envPat = process.env.AZURE_DEVOPS_PAT?.trim();
+    const pat =
+      envPat &&
+      envOrg &&
+      envOrg.toLowerCase() === connection.organizationName.toLowerCase()
+        ? envPat
+        : connection.encryptedSecret
+        ? decryptSecret(connection.encryptedSecret)
+        : "";
+
+    if (!pat) {
       throw new Error(
-        "Live Azure connection is missing credentials. Update the connection in Azure Integration."
+        "Live Azure connection is missing credentials. Update AZURE_DEVOPS_PAT or reconnect in Azure Integration."
       );
     }
-    const pat = decryptSecret(connection.encryptedSecret);
+
     azureClient = new AzureDevOpsClient({
       organizationUrl: connection.organizationUrl,
       organizationName: connection.organizationName,
@@ -133,6 +176,11 @@ export async function executeBatchSynchronization(params: {
       apiVersion: connection.apiVersion,
     });
   }
+
+  const supportedProjectTypes = safeJsonParse<string[]>(
+    batch.azureProject.workItemTypesJson,
+    []
+  );
 
   const job = await prisma.synchronizationJob.create({
     data: {
@@ -267,8 +315,12 @@ export async function executeBatchSynchronization(params: {
       let createdUrl: string;
 
       if (sourceMode === "LIVE_AZURE" && azureClient) {
+        const targetType = resolveSupportedAzureWorkItemType(
+          item.workItemType,
+          supportedProjectTypes
+        );
         const created = await azureClient.createWorkItem(batch.azureProject.name, {
-          workItemType: item.workItemType,
+          workItemType: targetType,
           title: item.title,
           description: item.description,
           acceptanceCriteria: item.acceptanceCriteria ?? undefined,
