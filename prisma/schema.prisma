@@ -1,0 +1,508 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// ENUMS
+// ============================================================================
+
+enum IntegrationMode {
+  LIVE_AZURE
+  DEMO_SANDBOX
+}
+
+enum ConnectionStatus {
+  CONNECTED
+  DISCONNECTED
+  ERROR
+}
+
+enum RequirementStatus {
+  DRAFT
+  SUBMITTED
+  GENERATED
+}
+
+enum RuleSeverity {
+  ERROR
+  WARNING
+  INFO
+}
+
+enum RuleCategory {
+  REQUIRED_FIELD
+  TITLE_FORMAT
+  DESCRIPTION_FORMAT
+  ACCEPTANCE_CRITERIA
+  ESTIMATION
+  PRIORITY
+  HIERARCHY
+  DUPLICATE_DETECTION
+  TAGS
+}
+
+enum ValidationTargetType {
+  EXISTING_AZURE
+  PROPOSED_ITEM
+}
+
+enum GenerationBatchStatus {
+  DRAFT
+  READY_FOR_REVIEW
+  APPROVED
+  REJECTED
+  SYNCING
+  SYNCED
+  SYNC_PARTIAL_FAILURE
+}
+
+enum ProposalApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum ApprovalDecision {
+  APPROVED
+  REJECTED
+}
+
+enum SyncJobStatus {
+  PENDING
+  RUNNING
+  COMPLETED
+  PARTIAL_FAILURE
+  FAILED
+}
+
+// ============================================================================
+// AUTH (BASIC LOGIN)
+// ============================================================================
+
+model User {
+  id           String   @id @default(cuid())
+  name         String?
+  email        String   @unique
+  passwordHash String
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  requirements      Requirement[]
+  generationBatches GenerationBatch[]
+  approvals         Approval[]
+  syncJobs          SynchronizationJob[]
+  auditLogs         AuditLog[]
+  validationResults ValidationResult[]
+}
+
+// ============================================================================
+// AZURE DEVOPS CONNECTIONS & PROJECTS
+// ============================================================================
+
+model AzureConnection {
+  id               String           @id @default(cuid())
+  name             String
+  mode             IntegrationMode  @default(LIVE_AZURE)
+  organizationUrl  String
+  organizationName String
+  encryptedSecret  String?          @db.Text
+  apiVersion       String           @default("7.1")
+  status           ConnectionStatus @default(DISCONNECTED)
+  lastVerifiedAt   DateTime?
+  lastError        String?          @db.Text
+  isDefault        Boolean          @default(false)
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+
+  projects AzureProject[]
+  mappings AzureWorkItemMapping[]
+
+  @@index([mode, status])
+}
+
+model AzureProject {
+  id                 String    @id @default(cuid())
+  connectionId       String
+  azureProjectId     String
+  name               String
+  description        String?   @db.Text
+  state              String    @default("wellFormed")
+  visibility         String    @default("private")
+  processTemplate    String?
+  workItemTypesJson  Json?
+  areaPathsJson      Json?
+  iterationPathsJson Json?
+  lastMetadataSyncAt DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  connection        AzureConnection       @relation(fields: [connectionId], references: [id], onDelete: Cascade)
+  configuration     ProjectConfiguration?
+  requirements      Requirement[]
+  templates         TicketTemplate[]
+  validationRules   ValidationRule[]
+  validationResults ValidationResult[]
+  generationBatches GenerationBatch[]
+  syncJobs          SynchronizationJob[]
+  workItemMappings  AzureWorkItemMapping[]
+  workItemCache     AzureWorkItemCache[]
+
+  @@unique([connectionId, azureProjectId])
+  @@index([name])
+}
+
+model ProjectConfiguration {
+  id                        String   @id @default(cuid())
+  azureProjectId            String   @unique
+  defaultWorkItemType       String   @default("User Story")
+  defaultAreaPath           String?
+  defaultIterationPath      String?
+  defaultGenerationStrategy String   @default("STORY_TASK_QA")
+  minQualityScore           Int      @default(75)
+  duplicateThreshold        Float    @default(0.65)
+  enforceApprovalBeforeSync Boolean  @default(true)
+  requiredTagsJson          Json?
+  createdAt                 DateTime @default(now())
+  updatedAt                 DateTime @updatedAt
+
+  azureProject AzureProject @relation(fields: [azureProjectId], references: [id], onDelete: Cascade)
+}
+
+model AzureWorkItemCache {
+  id                 String          @id @default(cuid())
+  azureProjectId     String
+  externalId         Int
+  sourceMode         IntegrationMode
+  workItemType       String
+  title              String
+  description        String?         @db.Text
+  acceptanceCriteria String?         @db.Text
+  state              String
+  priority           Int?
+  storyPoints        Float?
+  effort             Float?
+  assignedTo         String?
+  areaPath           String?
+  iterationPath      String?
+  tagsJson           Json?
+  parentExternalId   Int?
+  url                String?
+  fetchedAt          DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
+
+  azureProject AzureProject @relation(fields: [azureProjectId], references: [id], onDelete: Cascade)
+
+  @@unique([azureProjectId, externalId, sourceMode])
+  @@index([azureProjectId, sourceMode])
+}
+
+// ============================================================================
+// REQUIREMENTS
+// ============================================================================
+
+model Requirement {
+  id                 String            @id @default(cuid())
+  code               String            @unique
+  title              String
+  description        String            @db.Text
+  azureProjectId     String
+  requirementType    String
+  businessObjective  String            @db.Text
+  expectedBehaviour  String            @db.Text
+  scope              String            @db.Text
+  outOfScope         String?           @db.Text
+  priority           Int               @default(2)
+  targetRelease      String?
+  additionalNotes    String?           @db.Text
+  structuredDataJson Json?
+  status             RequirementStatus @default(SUBMITTED)
+  version            Int               @default(1)
+  createdById        String
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+
+  azureProject      AzureProject      @relation(fields: [azureProjectId], references: [id])
+  createdBy         User              @relation(fields: [createdById], references: [id])
+  generationBatches GenerationBatch[]
+
+  @@index([azureProjectId, status])
+  @@index([createdById])
+}
+
+// ============================================================================
+// TEMPLATES & VALIDATION RULES
+// ============================================================================
+
+model TicketTemplate {
+  id                            String   @id @default(cuid())
+  name                          String
+  workItemType                  String
+  azureProjectId                String?
+  description                   String?  @db.Text
+  titleStructure                String
+  descriptionStructure          String   @db.Text
+  acceptanceCriteriaFormat      String
+  acceptanceCriteriaBoilerplate String?  @db.Text
+  defaultPriority               Int      @default(2)
+  estimationRequired            Boolean  @default(false)
+  estimationField               String   @default("storyPoints")
+  minEstimate                   Float?
+  maxEstimate                   Float?
+  defaultTagsJson               Json?
+  allowedParentsJson            Json?
+  allowedChildrenJson           Json?
+  version                       Int      @default(1)
+  isActive                      Boolean  @default(true)
+  isDefault                     Boolean  @default(false)
+  createdAt                     DateTime @default(now())
+  updatedAt                     DateTime @updatedAt
+
+  azureProject      AzureProject?      @relation(fields: [azureProjectId], references: [id], onDelete: SetNull)
+  proposedWorkItems ProposedWorkItem[]
+
+  @@index([workItemType, isActive])
+  @@index([azureProjectId])
+}
+
+model ValidationRule {
+  id                          String       @id @default(cuid())
+  code                        String       @unique
+  name                        String
+  description                 String       @db.Text
+  category                    RuleCategory
+  handlerKey                  String
+  azureProjectId              String?
+  applicableWorkItemTypesJson Json
+  enabled                     Boolean      @default(true)
+  severity                    RuleSeverity @default(ERROR)
+  weight                      Int          @default(10)
+  parametersJson              Json
+  version                     Int          @default(1)
+  createdAt                   DateTime     @default(now())
+  updatedAt                   DateTime     @updatedAt
+
+  azureProject     AzureProject?     @relation(fields: [azureProjectId], references: [id], onDelete: SetNull)
+  validationIssues ValidationIssue[]
+
+  @@index([category, enabled])
+  @@index([azureProjectId])
+}
+
+model ValidationResult {
+  id                       String               @id @default(cuid())
+  targetType               ValidationTargetType
+  sourceMode               IntegrationMode      @default(LIVE_AZURE)
+  azureProjectId           String
+  externalWorkItemId       Int?
+  workItemType             String
+  workItemTitle            String
+  qualityScore             Int
+  passedCount              Int                  @default(0)
+  errorCount               Int                  @default(0)
+  warningCount             Int                  @default(0)
+  infoCount                Int                  @default(0)
+  duplicateCount           Int                  @default(0)
+  duplicateMatchesJson     Json?
+  ruleVersionsSnapshotJson Json
+  evaluatedById            String?
+  evaluatedAt              DateTime             @default(now())
+
+  azureProject AzureProject      @relation(fields: [azureProjectId], references: [id], onDelete: Cascade)
+  evaluatedBy  User?             @relation(fields: [evaluatedById], references: [id], onDelete: SetNull)
+  issues       ValidationIssue[]
+
+  @@unique([azureProjectId, externalWorkItemId])
+  @@index([azureProjectId, targetType, evaluatedAt])
+}
+
+model ValidationIssue {
+  id                 String       @id @default(cuid())
+  validationResultId String
+  ruleId             String?
+  ruleCode           String
+  ruleName           String
+  category           RuleCategory
+  severity           RuleSeverity
+  field              String?
+  message            String       @db.Text
+  remediationHint    String?      @db.Text
+
+  validationResult ValidationResult @relation(fields: [validationResultId], references: [id], onDelete: Cascade)
+  rule             ValidationRule?  @relation(fields: [ruleId], references: [id], onDelete: SetNull)
+
+  @@index([validationResultId])
+  @@index([category, severity])
+}
+
+// ============================================================================
+// TICKET GENERATION, APPROVALS & AZURE SYNC
+// ============================================================================
+
+model GenerationBatch {
+  id                           String                @id @default(cuid())
+  batchCode                    String                @unique
+  requirementId                String
+  azureProjectId               String
+  strategy                     String
+  status                       GenerationBatchStatus @default(READY_FOR_REVIEW)
+  templateVersionsSnapshotJson Json
+  ruleVersionsSnapshotJson     Json
+  averageQualityScore          Int?
+  createdById                  String
+  createdAt                    DateTime              @default(now())
+  updatedAt                    DateTime              @updatedAt
+
+  requirement   Requirement                    @relation(fields: [requirementId], references: [id])
+  azureProject  AzureProject                   @relation(fields: [azureProjectId], references: [id])
+  createdBy     User                           @relation(fields: [createdById], references: [id])
+  proposedItems ProposedWorkItem[]
+  relationships ProposedWorkItemRelationship[]
+  approvals     Approval[]
+  syncJobs      SynchronizationJob[]
+
+  @@index([requirementId])
+  @@index([azureProjectId, status])
+}
+
+model ProposedWorkItem {
+  id                    String                 @id @default(cuid())
+  batchId               String
+  tempKey               String
+  workItemType          String
+  title                 String
+  description           String                 @db.Text
+  acceptanceCriteria    String?                @db.Text
+  priority              Int                    @default(2)
+  storyPoints           Float?
+  effort                Float?
+  areaPath              String?
+  iterationPath         String?
+  assignedTo            String?
+  tagsJson              Json?
+  templateId            String?
+  templateVersion       Int?
+  qualityScore          Int                    @default(0)
+  validationIssuesJson  Json?
+  duplicateWarningsJson Json?
+  approvalStatus        ProposalApprovalStatus @default(PENDING)
+  orderIndex            Int                    @default(0)
+  createdAt             DateTime               @default(now())
+  updatedAt             DateTime               @updatedAt
+
+  batch        GenerationBatch                @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  template     TicketTemplate?                @relation(fields: [templateId], references: [id], onDelete: SetNull)
+  parentLinks  ProposedWorkItemRelationship[] @relation("ChildWorkItem")
+  childLinks   ProposedWorkItemRelationship[] @relation("ParentWorkItem")
+  azureMapping AzureWorkItemMapping?
+
+  @@unique([batchId, tempKey])
+  @@index([batchId, orderIndex])
+}
+
+model ProposedWorkItemRelationship {
+  id               String @id @default(cuid())
+  batchId          String
+  parentItemId     String
+  childItemId      String
+  relationshipType String @default("System.LinkTypes.Hierarchy-Forward")
+
+  batch      GenerationBatch  @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  parentItem ProposedWorkItem @relation("ParentWorkItem", fields: [parentItemId], references: [id], onDelete: Cascade)
+  childItem  ProposedWorkItem @relation("ChildWorkItem", fields: [childItemId], references: [id], onDelete: Cascade)
+
+  @@unique([parentItemId, childItemId, relationshipType])
+  @@index([batchId])
+}
+
+model Approval {
+  id           String           @id @default(cuid())
+  batchId      String
+  decision     ApprovalDecision
+  reviewerId   String
+  comments     String?          @db.Text
+  snapshotJson Json
+  createdAt    DateTime         @default(now())
+
+  batch    GenerationBatch      @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  reviewer User                 @relation(fields: [reviewerId], references: [id])
+  syncJobs SynchronizationJob[]
+
+  @@index([batchId, createdAt])
+}
+
+model AzureWorkItemMapping {
+  id                 String          @id @default(cuid())
+  proposedWorkItemId String          @unique
+  idempotencyKey     String          @unique
+  azureConnectionId  String
+  azureProjectId     String
+  sourceMode         IntegrationMode @default(LIVE_AZURE)
+  azureWorkItemId    Int
+  azureWorkItemUrl   String
+  workItemType       String
+  parentAzureId      Int?
+  linkEstablished    Boolean         @default(false)
+  lastSyncedAt       DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
+
+  proposedWorkItem ProposedWorkItem @relation(fields: [proposedWorkItemId], references: [id], onDelete: Cascade)
+  azureConnection  AzureConnection  @relation(fields: [azureConnectionId], references: [id])
+  azureProject     AzureProject     @relation(fields: [azureProjectId], references: [id])
+
+  @@index([azureProjectId, azureWorkItemId])
+}
+
+model SynchronizationJob {
+  id             String          @id @default(cuid())
+  batchId        String
+  approvalId     String?
+  azureProjectId String
+  sourceMode     IntegrationMode @default(LIVE_AZURE)
+  status         SyncJobStatus   @default(PENDING)
+  totalItems     Int             @default(0)
+  succeededItems Int             @default(0)
+  failedItems    Int             @default(0)
+  skippedItems   Int             @default(0)
+  errorSummary   String?         @db.Text
+  itemsLogJson   Json?
+  triggeredById  String
+  startedAt      DateTime        @default(now())
+  completedAt    DateTime?
+
+  batch        GenerationBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  approval     Approval?       @relation(fields: [approvalId], references: [id], onDelete: SetNull)
+  azureProject AzureProject    @relation(fields: [azureProjectId], references: [id])
+  triggeredBy  User            @relation(fields: [triggeredById], references: [id])
+
+  @@index([batchId, status])
+  @@index([azureProjectId, startedAt])
+}
+
+// ============================================================================
+// AUDIT LOGS
+// ============================================================================
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  actorId    String?
+  actorEmail String?
+  action     String
+  entityType String
+  entityId   String
+  summary    String
+  beforeJson Json?
+  afterJson  Json?
+  createdAt  DateTime @default(now())
+
+  actor User? @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([entityType, entityId])
+  @@index([action, createdAt])
+  @@index([createdAt])
+}
