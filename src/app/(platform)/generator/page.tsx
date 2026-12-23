@@ -4,14 +4,14 @@ import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
-  Plus,
-  Trash2,
   Workflow,
-  AlertCircle,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Eye,
+  SlidersHorizontal,
+  Plus,
+  Trash2,
 } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -21,15 +21,14 @@ import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { NativeSelect } from "@/components/ui/select";
 import { PageHeader } from "@/components/layout/page-header";
-import { safeJsonParse } from "@/lib/utils";
 
 interface RequirementOption {
   id: string;
   code: string;
   title: string;
+  requirementType: string;
   azureProjectId: string;
   azureProject: { id: string; name: string };
-  structuredDataJson?: unknown;
 }
 
 interface ProposedPreviewItem {
@@ -46,21 +45,16 @@ interface ProposedPreviewItem {
   validationIssues: Array<{ severity: string; message: string }>;
 }
 
-interface TaskInputRow {
-  workItemType: "Task" | "QA Task";
-  title: string;
-}
-
 const STRATEGIES = [
   {
     id: "EPIC_FEATURE_STORY_TASK_QA",
     label: "Full Tree",
-    hint: "Epic → Feature → Story → Tasks",
+    hint: "Epic → Feature → Story → Tasks & QA",
   },
   {
     id: "STORY_TASK_QA",
     label: "Story + Tasks",
-    hint: "User Story → Task & QA",
+    hint: "User Story → Auto-generated Tasks & QA",
   },
   {
     id: "SINGLE_ITEM",
@@ -77,18 +71,15 @@ export default function TicketGeneratorPage() {
   const [selectedReqId, setSelectedReqId] = useState("");
   const [strategy, setStrategy] = useState<string>("STORY_TASK_QA");
   const [singleWorkItemType, setSingleWorkItemType] = useState("User Story");
-  const [storyPoints, setStoryPoints] = useState<number>(5);
-  const [acRowsText, setAcRowsText] = useState(
-    "Given an authorized user, When the action runs, Then the expected outcome is saved and logged."
-  );
-  const [tasks, setTasks] = useState<TaskInputRow[]>([
-    { workItemType: "Task", title: "Implement backend logic and API endpoint" },
-    { workItemType: "QA Task", title: "Verify edge cases and regression tests" },
-  ]);
 
-  const [missingInputs, setMissingInputs] = useState<
-    Array<{ key: string; workItemType: string; message: string }>
+  // Optional overrides (hidden behind toggle so 1-click generation works without typing!)
+  const [showOverrides, setShowOverrides] = useState(false);
+  const [storyPoints, setStoryPoints] = useState<number | null>(null);
+  const [acRowsText, setAcRowsText] = useState("");
+  const [customTasks, setCustomTasks] = useState<
+    Array<{ workItemType: "Task" | "QA Task"; title: string }>
   >([]);
+
   const [previewItems, setPreviewItems] = useState<ProposedPreviewItem[]>([]);
   const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({});
   const [averageScore, setAverageScore] = useState<number | null>(null);
@@ -105,7 +96,6 @@ export default function TicketGeneratorPage() {
         setRequirements(list);
         if (list.length > 0) {
           setSelectedReqId(list[0].id);
-          applyStructuredDefaults(list[0]);
         }
       });
     return () => {
@@ -113,45 +103,23 @@ export default function TicketGeneratorPage() {
     };
   }, []);
 
-  function applyStructuredDefaults(req: RequirementOption) {
-    const structured = safeJsonParse<{
-      acceptanceCriteria?: string[];
-      storyPoints?: number;
-      tasks?: Array<{ workItemType: string; title: string }>;
-    }>(req.structuredDataJson, {});
-    if (structured.acceptanceCriteria?.length) {
-      setAcRowsText(structured.acceptanceCriteria.join("\n"));
-    }
-    if (structured.storyPoints) {
-      setStoryPoints(structured.storyPoints);
-    }
-    if (structured.tasks?.length) {
-      setTasks(
-        structured.tasks.map((t) => ({
-          workItemType: t.workItemType === "QA Task" ? "QA Task" : "Task",
-          title: t.title,
-        }))
-      );
-    }
-  }
-
   function buildPayload(previewOnly: boolean) {
     const acRows = acRowsText
       .split("\n")
       .map((s) => s.trim())
       .filter(Boolean);
+    const cleanedTasks = customTasks
+      .filter((t) => t.title.trim().length > 0)
+      .map((t) => ({ workItemType: t.workItemType, title: t.title.trim() }));
+
     return {
       requirementId: selectedReqId,
       strategy,
       singleWorkItemType,
-      explicitEstimates: { storyPoints },
-      explicitAcceptanceCriteria: acRows,
-      explicitTasks:
-        strategy === "SINGLE_ITEM"
-          ? []
-          : tasks
-              .filter((t) => t.title.trim().length > 0)
-              .map((t) => ({ workItemType: t.workItemType, title: t.title.trim() })),
+      explicitEstimates: storyPoints ? { storyPoints } : undefined,
+      explicitAcceptanceCriteria: acRows.length > 0 ? acRows : undefined,
+      explicitTasks: cleanedTasks.length > 0 ? cleanedTasks : undefined,
+      autoPopulateFromTemplates: true,
       previewOnly,
     };
   }
@@ -168,7 +136,6 @@ export default function TicketGeneratorPage() {
       });
       const body = await res.json();
       if (!res.ok) throw new Error(body.error || "Failed to generate preview");
-      setMissingInputs(body.missingInputs ?? []);
       setPreviewItems(body.plan?.items ?? []);
       setAverageScore(body.plan?.averageQualityScore ?? null);
     } catch (err) {
@@ -190,11 +157,6 @@ export default function TicketGeneratorPage() {
       });
       const body = await res.json();
       if (!res.ok) throw new Error(body.error || "Failed to create tickets");
-      if (body.missingInputs?.length > 0) {
-        setMissingInputs(body.missingInputs);
-        setPreviewItems(body.plan?.items ?? []);
-        return;
-      }
       router.push("/approvals");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Generation error");
@@ -207,13 +169,15 @@ export default function TicketGeneratorPage() {
     <div className="space-y-6 max-w-4xl">
       <PageHeader
         title="Generate Tickets"
-        description="Pick a requirement, choose your ticket structure, and preview rule-checked tickets before sending them for approval."
+        description="Select a requirement and ticket structure—tasks, QA tasks, and acceptance criteria are auto-built deterministically from your templates."
       />
 
-      {/* Step 1: Requirement & Structure */}
       <Card>
         <CardHeader className="pb-4">
-          <CardTitle className="text-base">1. Choose Requirement &amp; Structure</CardTitle>
+          <CardTitle className="text-base">Select Requirement &amp; Structure</CardTitle>
+          <CardDescription>
+            No manual task typing required. Click Preview or Generate right away, or optionally customize below.
+          </CardDescription>
         </CardHeader>
         <CardContent className="space-y-5">
           <div className="space-y-1.5">
@@ -230,8 +194,7 @@ export default function TicketGeneratorPage() {
                 value={selectedReqId}
                 onChange={(e) => {
                   setSelectedReqId(e.target.value);
-                  const found = requirements.find((r) => r.id === e.target.value);
-                  if (found) applyStructuredDefaults(found);
+                  setPreviewItems([]);
                 }}
               >
                 {requirements.map((r) => (
@@ -252,7 +215,10 @@ export default function TicketGeneratorPage() {
                   <button
                     key={s.id}
                     type="button"
-                    onClick={() => setStrategy(s.id)}
+                    onClick={() => {
+                      setStrategy(s.id);
+                      setPreviewItems([]);
+                    }}
                     className={`rounded-xl border p-3 text-left transition-all cursor-pointer ${
                       active
                         ? "border-blue-600 bg-blue-50/70 ring-1 ring-blue-600"
@@ -283,102 +249,112 @@ export default function TicketGeneratorPage() {
               </NativeSelect>
             </div>
           )}
-        </CardContent>
-      </Card>
 
-      {/* Step 2: Explicit Acceptance Criteria, Estimate & Tasks */}
-      <Card>
-        <CardHeader className="pb-4">
-          <CardTitle className="text-base">2. Fill Required Ticket Details</CardTitle>
-          <CardDescription>
-            Nothing is guessed by AI—estimates, acceptance criteria, and tasks come directly from your input.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-5">
-          <div className="space-y-2">
-            <Label>Story Points</Label>
-            <div className="flex flex-wrap gap-2">
-              {STORY_POINTS.map((pt) => (
-                <button
-                  key={pt}
-                  type="button"
-                  onClick={() => setStoryPoints(pt)}
-                  className={`h-9 w-11 rounded-lg border text-sm font-medium transition-colors cursor-pointer ${
-                    storyPoints === pt
-                      ? "border-blue-600 bg-blue-700 text-white"
-                      : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-                  }`}
-                >
-                  {pt}
-                </button>
-              ))}
-            </div>
-          </div>
+          {/* Optional Customizations Toggle */}
+          <div>
+            <button
+              type="button"
+              onClick={() => setShowOverrides((v) => !v)}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-900 cursor-pointer"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              {showOverrides
+                ? "Hide optional overrides"
+                : "Optional: override story points, acceptance criteria, or tasks"}
+            </button>
 
-          <div className="space-y-1.5">
-            <Label>Acceptance Criteria (one per line, Given / When / Then)</Label>
-            <Textarea
-              value={acRowsText}
-              onChange={(e) => setAcRowsText(e.target.value)}
-              rows={3}
-              placeholder="Given ..., When ..., Then ..."
-            />
-          </div>
-
-          {strategy !== "SINGLE_ITEM" && (
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <Label>Tasks to Create</Label>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={() =>
-                    setTasks([...tasks, { workItemType: "Task", title: "" }])
-                  }
-                >
-                  <Plus className="h-3.5 w-3.5" /> Add Task
-                </Button>
-              </div>
-              <div className="space-y-2">
-                {tasks.map((task, idx) => (
-                  <div key={idx} className="flex items-center gap-2">
-                    <NativeSelect
-                      value={task.workItemType}
-                      onChange={(e) => {
-                        const next = [...tasks];
-                        next[idx].workItemType = e.target.value as "Task" | "QA Task";
-                        setTasks(next);
-                      }}
-                      className="w-28 shrink-0"
-                    >
-                      <option value="Task">Task</option>
-                      <option value="QA Task">QA Task</option>
-                    </NativeSelect>
-                    <Input
-                      value={task.title}
-                      onChange={(e) => {
-                        const next = [...tasks];
-                        next[idx].title = e.target.value;
-                        setTasks(next);
-                      }}
-                      placeholder="Task title..."
-                    />
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => setTasks(tasks.filter((_, i) => i !== idx))}
-                    >
-                      <Trash2 className="h-4 w-4 text-slate-400 hover:text-rose-600" />
-                    </Button>
+            {showOverrides && (
+              <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50/60 p-4 space-y-4">
+                <div className="space-y-2">
+                  <Label>Override Story Points (auto-assigned from priority if unset)</Label>
+                  <div className="flex flex-wrap gap-2">
+                    {STORY_POINTS.map((pt) => (
+                      <button
+                        key={pt}
+                        type="button"
+                        onClick={() => setStoryPoints(storyPoints === pt ? null : pt)}
+                        className={`h-8 w-10 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
+                          storyPoints === pt
+                            ? "border-blue-600 bg-blue-700 text-white"
+                            : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                        }`}
+                      >
+                        {pt}
+                      </button>
+                    ))}
                   </div>
-                ))}
-              </div>
-            </div>
-          )}
+                </div>
 
-          <div className="flex flex-wrap items-center gap-3 pt-2">
+                <div className="space-y-1.5">
+                  <Label>Custom Acceptance Criteria (leave blank to auto-build from requirement)</Label>
+                  <Textarea
+                    value={acRowsText}
+                    onChange={(e) => setAcRowsText(e.target.value)}
+                    rows={2}
+                    placeholder="Optional: Given ..., When ..., Then ..."
+                  />
+                </div>
+
+                {strategy !== "SINGLE_ITEM" && (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <Label>Custom Tasks (leave empty to auto-create from templates)</Label>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() =>
+                          setCustomTasks([
+                            ...customTasks,
+                            { workItemType: "Task", title: "" },
+                          ])
+                        }
+                      >
+                        <Plus className="h-3.5 w-3.5" /> Add Task
+                      </Button>
+                    </div>
+                    {customTasks.map((task, idx) => (
+                      <div key={idx} className="flex items-center gap-2">
+                        <NativeSelect
+                          value={task.workItemType}
+                          onChange={(e) => {
+                            const next = [...customTasks];
+                            next[idx].workItemType = e.target.value as "Task" | "QA Task";
+                            setCustomTasks(next);
+                          }}
+                          className="w-28 shrink-0"
+                        >
+                          <option value="Task">Task</option>
+                          <option value="QA Task">QA Task</option>
+                        </NativeSelect>
+                        <Input
+                          value={task.title}
+                          onChange={(e) => {
+                            const next = [...customTasks];
+                            next[idx].title = e.target.value;
+                            setCustomTasks(next);
+                          }}
+                          placeholder="Custom task title..."
+                        />
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() =>
+                            setCustomTasks(customTasks.filter((_, i) => i !== idx))
+                          }
+                        >
+                          <Trash2 className="h-4 w-4 text-slate-400 hover:text-rose-600" />
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 pt-1">
             <Button
               type="button"
               variant="outline"
@@ -386,7 +362,7 @@ export default function TicketGeneratorPage() {
               disabled={submitting || !selectedReqId}
             >
               <Eye className="h-4 w-4" />
-              {submitting ? "Generating..." : "Preview Tickets"}
+              {submitting ? "Building..." : "Preview Auto-Generated Tickets"}
             </Button>
             <Button
               type="button"
@@ -406,31 +382,15 @@ export default function TicketGeneratorPage() {
         </div>
       )}
 
-      {missingInputs.length > 0 && (
-        <Card className="border-amber-200 bg-amber-50/70">
-          <CardContent className="py-4 space-y-1 text-xs text-amber-900">
-            <div className="flex items-center gap-1.5 font-semibold">
-              <AlertCircle className="h-4 w-4" /> Please fill in missing inputs:
-            </div>
-            {missingInputs.map((m) => (
-              <div key={m.key}>
-                <strong>{m.workItemType}:</strong> {m.message}
-              </div>
-            ))}
-          </CardContent>
-        </Card>
-      )}
-
-      {/* Step 3: Clean Preview List */}
       {previewItems.length > 0 && (
         <Card>
           <CardHeader className="flex flex-row items-center justify-between pb-3">
             <div>
               <CardTitle className="text-base">
-                Preview ({previewItems.length} Tickets)
+                Preview ({previewItems.length} Auto-Generated Tickets)
               </CardTitle>
               <CardDescription>
-                Click any ticket to inspect its rendered description and acceptance criteria.
+                Deterministically constructed from Requirement + Ticket Templates. Click any item to inspect.
               </CardDescription>
             </div>
             {averageScore !== null && (

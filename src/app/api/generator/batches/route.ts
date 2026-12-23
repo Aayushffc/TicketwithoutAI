@@ -50,6 +50,7 @@ const generateBatchSchema = z.object({
       })
     )
     .optional(),
+  autoPopulateFromTemplates: z.boolean().default(true),
   previewOnly: z.boolean().default(false),
 });
 
@@ -228,6 +229,7 @@ export async function POST(req: Request) {
       d.explicitTasks && d.explicitTasks.length > 0
         ? d.explicitTasks
         : structuredReq.tasks ?? [],
+    autoPopulateFromTemplates: d.autoPopulateFromTemplates,
     templatesByType,
     rules,
     duplicateCandidates,

@@ -181,6 +181,37 @@ describe("Deterministic Ticket Templates & Generator", () => {
     expect(plan.relationships).toHaveLength(4);
     expect(plan.templateVersionsSnapshot["User Story"].version).toBe(2);
   });
+
+  it("auto-generates tasks, QA tasks, estimates, and Given/When/Then AC deterministically from templates when enabled", () => {
+    const plan = buildDeterministicProposals({
+      requirement: {
+        code: "REQ-0099",
+        title: "API Rate Limit Enforcement",
+        description: "Enforce per-tenant rate limits across public endpoints.",
+        requirementType: "Security / Platform",
+        businessObjective: "Prevent burst abuse.",
+        expectedBehaviour: "Return HTTP 429 with Retry-After header when quota exceeded.",
+        scope: "API Gateway middleware; Redis token bucket; Audit log alerts",
+        priority: 1,
+      },
+      projectName: "Core-Platform",
+      azureProjectId: "proj-1",
+      strategy: "STORY_TASK_QA",
+      autoPopulateFromTemplates: true,
+      templatesByType: templates,
+      rules: [],
+      duplicateCandidates: [],
+    });
+
+    expect(plan.missingInputs).toHaveLength(0);
+    // 1 User Story + 3 scoped Tasks + 1 unit-test Task + 1 QA Task = 6 items
+    expect(plan.items.length).toBeGreaterThanOrEqual(5);
+    expect(plan.items[0].workItemType).toBe("User Story");
+    expect(plan.items[0].storyPoints).toBe(5);
+    expect(plan.items[0].acceptanceCriteria).toContain("Given");
+    expect(plan.items.some((i) => i.workItemType === "Task")).toBe(true);
+    expect(plan.items.some((i) => i.workItemType === "QA Task")).toBe(true);
+  });
 });
 
 describe("Parent-First Topological Sync & Idempotency", () => {

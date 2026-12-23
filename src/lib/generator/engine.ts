@@ -1,6 +1,11 @@
 import { evaluateWorkItem } from "@/lib/rules/evaluator";
 import { DuplicateCandidate, ValidationRuleConfig } from "@/lib/rules/types";
 import { renderTicketFromTemplate } from "@/lib/templates/renderer";
+import {
+  deriveAcceptanceCriteriaFromRequirement,
+  deriveDefaultStoryPoints,
+  deriveTemplateTasksFromRequirement,
+} from "./blueprints";
 
 export type GenerationStrategy =
   | "EPIC_FEATURE_STORY_TASK_QA"
@@ -71,6 +76,7 @@ export interface GenerateProposalsInput {
     acceptanceCriteriaRows?: string[];
   }>;
   explicitTasks?: UserTaskBreakdownSelection[];
+  autoPopulateFromTemplates?: boolean;
   templatesByType: Record<string, GenerationTemplateInput>;
   rules: ValidationRuleConfig[];
   duplicateCandidates: DuplicateCandidate[];
@@ -172,12 +178,37 @@ export function buildDeterministicProposals(
     });
   }
 
+  // Auto-populate deterministic AC, Story Points, and Tasks from Requirement + Templates when enabled
+  const resolvedAC =
+    input.explicitAcceptanceCriteria && input.explicitAcceptanceCriteria.length > 0
+      ? input.explicitAcceptanceCriteria
+      : input.autoPopulateFromTemplates &&
+        input.requirement.scope.trim() &&
+        input.requirement.expectedBehaviour.trim()
+      ? deriveAcceptanceCriteriaFromRequirement(input.requirement)
+      : [];
+
+  const resolvedStoryPoints =
+    input.explicitEstimates?.storyPoints !== null &&
+    input.explicitEstimates?.storyPoints !== undefined
+      ? input.explicitEstimates.storyPoints
+      : input.autoPopulateFromTemplates
+      ? deriveDefaultStoryPoints(input.requirement.priority)
+      : null;
+
+  const resolvedTasks =
+    input.explicitTasks && input.explicitTasks.some((t) => t.title.trim().length > 0)
+      ? input.explicitTasks
+      : input.autoPopulateFromTemplates
+      ? deriveTemplateTasksFromRequirement(input.requirement)
+      : [];
+
   // Check explicit acceptance criteria when story/PBI/bug/enhancement is included
   const needsStoryAC = typesInStrategy.some((t) =>
     ["User Story", "Product Backlog Item", "Bug", "Enhancement"].includes(t)
   );
   const hasExplicitAC =
-    (input.explicitAcceptanceCriteria && input.explicitAcceptanceCriteria.length > 0) ||
+    resolvedAC.length > 0 ||
     (input.explicitStories &&
       input.explicitStories.some(
         (s) => s.acceptanceCriteriaRows && s.acceptanceCriteriaRows.length > 0
@@ -198,8 +229,7 @@ export function buildDeterministicProposals(
   if (
     typesInStrategy.includes("User Story") &&
     input.templatesByType["User Story"]?.estimationRequired &&
-    (input.explicitEstimates?.storyPoints === null ||
-      input.explicitEstimates?.storyPoints === undefined) &&
+    (resolvedStoryPoints === null || resolvedStoryPoints === undefined) &&
     (!input.explicitStories ||
       input.explicitStories.some((s) => s.storyPoints === null || s.storyPoints === undefined))
   ) {
@@ -215,7 +245,7 @@ export function buildDeterministicProposals(
 
   // Check explicit task selections when strategy includes Task or QA Task
   const hasExplicitTasks = Boolean(
-    input.explicitTasks && input.explicitTasks.some((t) => t.title.trim().length > 0)
+    resolvedTasks.some((t) => t.title.trim().length > 0)
   );
   if (
     (typesInStrategy.includes("Task") || typesInStrategy.includes("QA Task")) &&
@@ -361,9 +391,9 @@ export function buildDeterministicProposals(
     const singleType = input.singleWorkItemType || "User Story";
     renderWithTemplate(singleType, {
       itemTitle: input.requirement.title,
-      acceptanceCriteriaRows: input.explicitAcceptanceCriteria,
+      acceptanceCriteriaRows: resolvedAC,
       priority: input.requirement.priority,
-      storyPoints: input.explicitEstimates?.storyPoints ?? null,
+      storyPoints: resolvedStoryPoints,
       effort: input.explicitEstimates?.featureEffort ?? null,
       parentTempKey: null,
     });
@@ -374,7 +404,7 @@ export function buildDeterministicProposals(
     if (typesInStrategy.includes("Epic")) {
       const epic = renderWithTemplate("Epic", {
         itemTitle: input.requirement.title,
-        acceptanceCriteriaRows: input.explicitAcceptanceCriteria,
+        acceptanceCriteriaRows: resolvedAC,
         priority: input.requirement.priority,
         effort: input.explicitEstimates?.epicEffort ?? null,
         parentTempKey: null,
@@ -386,7 +416,7 @@ export function buildDeterministicProposals(
     if (typesInStrategy.includes("Feature")) {
       const feature = renderWithTemplate("Feature", {
         itemTitle: input.requirement.title,
-        acceptanceCriteriaRows: input.explicitAcceptanceCriteria,
+        acceptanceCriteriaRows: resolvedAC,
         priority: input.requirement.priority,
         effort: input.explicitEstimates?.featureEffort ?? null,
         parentTempKey: currentParentKey,
@@ -404,9 +434,9 @@ export function buildDeterministicProposals(
           : [
               {
                 title: input.requirement.title,
-                storyPoints: input.explicitEstimates?.storyPoints ?? null,
+                storyPoints: resolvedStoryPoints,
                 priority: input.requirement.priority,
-                acceptanceCriteriaRows: input.explicitAcceptanceCriteria,
+                acceptanceCriteriaRows: resolvedAC,
               },
             ];
 
@@ -415,9 +445,9 @@ export function buildDeterministicProposals(
           itemTitle: s.title,
           itemNotes: s.notes,
           acceptanceCriteriaRows:
-            s.acceptanceCriteriaRows ?? input.explicitAcceptanceCriteria,
+            s.acceptanceCriteriaRows ?? resolvedAC,
           priority: s.priority ?? input.requirement.priority,
-          storyPoints: s.storyPoints ?? input.explicitEstimates?.storyPoints ?? null,
+          storyPoints: s.storyPoints ?? resolvedStoryPoints,
           parentTempKey: currentParentKey,
           parentWorkItemType: currentParentType,
         });
@@ -430,8 +460,8 @@ export function buildDeterministicProposals(
     const defaultTaskParentType =
       storyItems[0]?.workItemType ?? currentParentType;
 
-    if (input.explicitTasks && input.explicitTasks.length > 0) {
-      for (const task of input.explicitTasks) {
+    if (resolvedTasks.length > 0) {
+      for (const task of resolvedTasks) {
         if (!task.title.trim()) continue;
         const parentKey = task.parentTempKey || defaultTaskParent;
         const parentObj = items.find((i) => i.tempKey === parentKey);
