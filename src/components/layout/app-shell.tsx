@@ -200,14 +200,38 @@ export function AppShell({ user, children }: AppShellProps) {
             >
               <Menu className="h-5 w-5" />
             </button>
-            <div className="hidden sm:flex items-center gap-4 text-xs text-slate-500">
-              <Link href="/azure-boards" className="hover:text-slate-900">
+            <div className="hidden sm:flex items-center gap-4 text-xs">
+              <Link
+                href="/azure-boards"
+                className={cn(
+                  "transition-colors",
+                  isActive("/azure-boards")
+                    ? "font-semibold text-blue-700"
+                    : "text-slate-500 hover:text-slate-900"
+                )}
+              >
                 Azure Boards
               </Link>
-              <Link href="/reports" className="hover:text-slate-900">
+              <Link
+                href="/reports"
+                className={cn(
+                  "transition-colors",
+                  isActive("/reports")
+                    ? "font-semibold text-blue-700"
+                    : "text-slate-500 hover:text-slate-900"
+                )}
+              >
                 Reports
               </Link>
-              <Link href="/audit-logs" className="hover:text-slate-900">
+              <Link
+                href="/audit-logs"
+                className={cn(
+                  "transition-colors",
+                  isActive("/audit-logs")
+                    ? "font-semibold text-blue-700"
+                    : "text-slate-500 hover:text-slate-900"
+                )}
+              >
                 Audit Logs
               </Link>
             </div>

@@ -16,9 +16,6 @@
     "db:push": "prisma db push",
     "db:seed": "tsx prisma/seed.ts"
   },
-  "prisma": {
-    "seed": "tsx prisma/seed.ts"
-  },
   "dependencies": {
     "@hookform/resolvers": "^7.0.26",
     "@prisma/client": "^6.19.3",

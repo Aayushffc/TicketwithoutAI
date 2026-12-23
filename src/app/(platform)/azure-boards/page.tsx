@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { RefreshCw, Search, ChevronLeft, ChevronRight, GitBranch } from "lucide-react";
+import { RefreshCw, Search, ChevronLeft, ChevronRight } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -235,66 +235,47 @@ export default function AzureBoardsPage() {
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>ID</TableHead>
+                <TableHead>Work Item</TableHead>
                 <TableHead>Type</TableHead>
-                <TableHead>Title</TableHead>
                 <TableHead>State</TableHead>
-                <TableHead>Priority</TableHead>
-                <TableHead>Estimate</TableHead>
                 <TableHead>Assigned To</TableHead>
-                <TableHead>Area / Iteration</TableHead>
-                <TableHead>Parent</TableHead>
+                <TableHead>Estimate</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {items.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={9} className="text-center py-10 text-slate-400">
+                  <TableCell colSpan={5} className="text-center py-10 text-slate-400">
                     {loading ? "Loading work items..." : "No work items matched the current filters."}
                   </TableCell>
                 </TableRow>
               ) : (
                 items.map((item) => (
                   <TableRow key={item.id}>
-                    <TableCell className="font-mono text-xs font-semibold text-blue-700">
-                      #{item.id}
+                    <TableCell className="max-w-md">
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-xs font-semibold text-blue-700 shrink-0">
+                          #{item.id}
+                        </span>
+                        <span className="font-medium text-slate-900 truncate">
+                          {item.title}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-400 mt-0.5 truncate">
+                        {item.iterationPath || item.areaPath || "—"}
+                      </div>
                     </TableCell>
                     <TableCell>
                       <Badge variant="secondary">{item.workItemType}</Badge>
                     </TableCell>
-                    <TableCell className="max-w-sm">
-                      <div className="font-medium text-slate-900">{item.title}</div>
-                      {item.tags.length > 0 && (
-                        <div className="mt-1 flex flex-wrap gap-1">
-                          {item.tags.map((t) => (
-                            <span
-                              key={t}
-                              className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-600"
-                            >
-                              {t}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </TableCell>
                     <TableCell>
                       <Badge variant="outline">{item.state}</Badge>
                     </TableCell>
-                    <TableCell>{item.priority ? `P${item.priority}` : "—"}</TableCell>
-                    <TableCell>{item.storyPoints ?? item.effort ?? "—"}</TableCell>
-                    <TableCell className="text-xs">{item.assignedTo ?? "Unassigned"}</TableCell>
-                    <TableCell className="text-xs text-slate-500">
-                      <div>{item.areaPath ?? "—"}</div>
-                      <div className="text-[11px] text-slate-400">{item.iterationPath ?? ""}</div>
+                    <TableCell className="text-xs text-slate-600">
+                      {item.assignedTo ?? "Unassigned"}
                     </TableCell>
-                    <TableCell className="font-mono text-xs">
-                      {item.parentId ? (
-                        <span className="inline-flex items-center gap-1 text-slate-600">
-                          <GitBranch className="h-3 w-3" /> #{item.parentId}
-                        </span>
-                      ) : (
-                        "—"
-                      )}
+                    <TableCell className="text-xs text-slate-600">
+                      {item.storyPoints ?? item.effort ?? "—"}
                     </TableCell>
                   </TableRow>
                 ))
